@@ -1,0 +1,12 @@
+services:
+  mongodb:
+    image: mongo:7
+    container_name: nutriwise-mongodb
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - nutriwise_mongo_data:/data/db
+
+volumes:
+  nutriwise_mongo_data:
