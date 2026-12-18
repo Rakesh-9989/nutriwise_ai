@@ -28,14 +28,20 @@ class FoodCreate(BaseModel):
 
 
 @router.get("/")
-async def search_foods(search: str = Query(default="", max_length=100)):
-    """Search active foods by name (up to 20 records)."""
+async def search_foods(
+    search: str = Query(default="", max_length=100),
+    category: str = Query(default="", max_length=80),
+):
+    """Search foods by name and optional category, returning total count in MongoDB."""
     db = get_database()
     query = {}
     if search.strip():
         escaped = re.escape(search.strip())
-        query = {"food_name": {"$regex": escaped, "$options": "i"}}
+        query["food_name"] = {"$regex": escaped, "$options": "i"}
+    if category.strip():
+        query["food_category"] = category.strip()
 
+    total_foods = await db.foods.count_documents({})
     cursor = db.foods.find(
         query,
         {
@@ -44,12 +50,13 @@ async def search_foods(search: str = Query(default="", max_length=100)):
             "nutrition_per_100g": 1,
             "allergens": 1,
         },
-    ).limit(20)
-    foods = await cursor.to_list(length=20)
+    ).limit(100)
+    foods = await cursor.to_list(length=100)
     for food in foods:
         food["_id"] = str(food["_id"])
 
     return {
+        "total_foods": total_foods,
         "count": len(foods),
         "foods": foods,
     }

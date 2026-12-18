@@ -2,8 +2,15 @@ from typing import Dict, Any, List
 
 
 def normalize_terms(items: List[str]) -> set[str]:
-    """Normalize allergen or restriction terms for deterministic matching."""
-    return {item.strip().lower() for item in items if isinstance(item, str) and item.strip()}
+    """Normalize allergen or restriction terms (including singular stems) for deterministic matching."""
+    terms: set[str] = set()
+    for item in items:
+        if isinstance(item, str) and item.strip():
+            cleaned = item.strip().lower()
+            terms.add(cleaned)
+            if cleaned.endswith("s") and len(cleaned) > 3:
+                terms.add(cleaned[:-1])
+    return terms
 
 
 def filter_safe_foods(

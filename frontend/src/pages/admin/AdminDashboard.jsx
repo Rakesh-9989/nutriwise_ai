@@ -18,6 +18,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import MindfulPageShell from "../../components/layout/MindfulPageShell";
 import { useAuth } from "../../context/AuthContext";
 import {
   createAdminFood,
@@ -59,6 +60,8 @@ function AdminDashboard() {
   const [actionMsg, setActionMsg] = useState("");
   const [actionErr, setActionErr] = useState("");
   const [selectedUser, setSelectedUser] = useState(null);
+  const [selectedUserDetails, setSelectedUserDetails] = useState(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
   const [editForm, setEditForm] = useState({
     full_name: "",
@@ -148,12 +151,25 @@ function AdminDashboard() {
 
   const handleViewUser = async (targetUser) => {
     setActionErr("");
+    setSelectedUser(targetUser);
+    setSelectedUserDetails(null);
+    setLoadingDetail(true);
     try {
       const data = await fetchUserDetail(targetUser.id);
-      setSelectedUser(data.user);
+      setSelectedUser(data.user || targetUser);
+      setSelectedUserDetails(data.details || null);
     } catch {
       setSelectedUser(targetUser);
+      setSelectedUserDetails(null);
+    } finally {
+      setLoadingDetail(false);
     }
+  };
+
+  const handleViewUserById = async (userId, fallbackName = "User") => {
+    if (!userId) return;
+    const match = users.find((u) => u.id === userId);
+    await handleViewUser(match || { id: userId, full_name: fallbackName, role: "user" });
   };
 
   const openEditModal = (targetUser) => {
@@ -206,15 +222,22 @@ function AdminDashboard() {
 
   const handleDeleteUser = async (targetUser) => {
     const confirmed = window.confirm(
-      `Delete user "${targetUser.full_name}" (${targetUser.email})? This cannot be undone.`
+      `Delete user "${targetUser.full_name}" (${targetUser.email}) and ALL their generated diet plans, health profiles, prescriptions, and tracking logs? This cannot be undone.`
     );
     if (!confirmed) return;
     setActionErr("");
     setActionMsg("");
     try {
       const res = await deleteAdminUser(targetUser.id);
-      setActionMsg(res.message || "User deleted successfully.");
-      await loadUsers();
+      if (selectedUser?.id === targetUser.id) {
+        setSelectedUser(null);
+        setSelectedUserDetails(null);
+      }
+      if (editingUser?.id === targetUser.id) {
+        setEditingUser(null);
+      }
+      setActionMsg(res.message || "User and all generated data deleted successfully.");
+      await loadAdminData();
     } catch (err) {
       setActionErr(err.response?.data?.detail || "Failed to delete user.");
     }
@@ -295,7 +318,8 @@ function AdminDashboard() {
   };
 
   return (
-    <main className="page-shell animate-fade-up">
+    <MindfulPageShell variant="wide" subtleDecor>
+      <main className="page-shell mindful-workspace-inner animate-fade-up">
       <section className="dashboard-banner admin-banner">
         <div>
           <span className="role-pill">Admin Dashboard</span>
@@ -423,6 +447,7 @@ function AdminDashboard() {
                     <th>Email</th>
                     <th>Mobile</th>
                     <th>Age / Gender</th>
+                    <th>Profile &amp; Plans</th>
                     <th>Role</th>
                     <th>Actions</th>
                   </tr>
@@ -430,12 +455,32 @@ function AdminDashboard() {
                 <tbody>
                   {filteredUsers.map((u) => (
                     <tr key={u.id}>
-                      <td>{u.full_name}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="admin-user-link"
+                          onClick={() => handleViewUser(u)}
+                        >
+                          {u.full_name}
+                        </button>
+                      </td>
                       <td>@{u.username}</td>
                       <td>{u.email}</td>
                       <td>{u.mobile_number}</td>
                       <td>
                         {u.age ?? "-"} / {u.gender || "-"}
+                      </td>
+                      <td>
+                        <div className="admin-user-meta">
+                          <span className={`badge ${u.email_verified === false ? "badge-warn" : "badge-user"}`}>
+                            {u.email_verified === false ? "Pending OTP" : "Verified"}
+                          </span>
+                          <small className="muted">
+                            {u.has_health_profile
+                              ? `${u.dietary_preference || "Profile"} · ${u.diet_plans_count ?? 0} plan(s)`
+                              : `${u.diet_plans_count ?? 0} plan(s)`}
+                          </small>
+                        </div>
                       </td>
                       <td>
                         <span className={`badge badge-${u.role}`}>{u.role}</span>
@@ -444,11 +489,12 @@ function AdminDashboard() {
                         <div className="row-actions">
                           <button
                             type="button"
-                            className="btn-icon"
-                            title="View Details"
+                            className="btn-chip-view"
+                            title="View Full User Details"
                             onClick={() => handleViewUser(u)}
                           >
-                            <Eye size={15} />
+                            <Eye size={14} />
+                            <span>View</span>
                           </button>
                           <button
                             type="button"
@@ -499,7 +545,15 @@ function AdminDashboard() {
                 <tbody>
                   {dietPlans.map((p) => (
                     <tr key={p.id}>
-                      <td>{p.user_name}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="admin-user-link"
+                          onClick={() => handleViewUserById(p.user_id, p.user_name)}
+                        >
+                          {p.user_name}
+                        </button>
+                      </td>
                       <td>{p.duration_days} Days</td>
                       <td>{p.dietary_preference}</td>
                       <td>{p.risk_count}</td>
@@ -793,33 +847,267 @@ function AdminDashboard() {
       )}
 
       {selectedUser && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true">
-          <div className="modal-card animate-fade-up">
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="User Details">
+          <div className="modal-card modal-card-wide animate-fade-up">
             <div className="modal-header">
-              <h2>User Details</h2>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => setSelectedUser(null)}
-              >
-                <X size={20} />
-              </button>
+              <div>
+                <h2 style={{ marginBottom: "2px" }}>{selectedUser.full_name || "User Details"}</h2>
+                <small className="muted">
+                  @{selectedUser.username} · {selectedUser.email}
+                </small>
+              </div>
+              <div className="row-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    const target = selectedUser;
+                    setSelectedUser(null);
+                    setSelectedUserDetails(null);
+                    openEditModal(target);
+                  }}
+                >
+                  <Pencil size={14} /> Edit User
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => {
+                    setSelectedUser(null);
+                    setSelectedUserDetails(null);
+                  }}
+                  aria-label="Close user details"
+                >
+                  <X size={20} />
+                </button>
+              </div>
             </div>
-            <div className="detail-list">
-              <p><strong>User ID:</strong> {selectedUser.id}</p>
-              <p><strong>Full Name:</strong> {selectedUser.full_name}</p>
-              <p><strong>Username:</strong> @{selectedUser.username}</p>
-              <p><strong>Email:</strong> {selectedUser.email}</p>
-              <p><strong>Mobile:</strong> {selectedUser.mobile_number}</p>
-              <p><strong>Age / Gender:</strong> {selectedUser.age ?? "-"} / {selectedUser.gender || "-"}</p>
-              <p><strong>Role:</strong> {selectedUser.role}</p>
-              <p>
-                <strong>Created Date:</strong>{" "}
-                {selectedUser.created_at
-                  ? new Date(selectedUser.created_at).toLocaleString()
-                  : "-"}
+
+            {loadingDetail ? (
+              <p className="muted" style={{ padding: "18px 0" }}>
+                Loading complete user account, health profile, and activity records...
               </p>
-            </div>
+            ) : (
+              <div className="admin-user-inspector">
+                <div className="admin-detail-section">
+                  <h3>Account &amp; Verification</h3>
+                  <div className="admin-kv-grid">
+                    <div><span>User ID</span><strong>{selectedUser.id}</strong></div>
+                    <div><span>Full Name</span><strong>{selectedUser.full_name}</strong></div>
+                    <div><span>Username</span><strong>@{selectedUser.username}</strong></div>
+                    <div><span>Email</span><strong>{selectedUser.email}</strong></div>
+                    <div><span>Mobile Number</span><strong>{selectedUser.mobile_number || "-"}</strong></div>
+                    <div><span>Age / Gender</span><strong>{selectedUser.age ?? "-"} / {selectedUser.gender || "-"}</strong></div>
+                    <div>
+                      <span>Role &amp; Status</span>
+                      <strong>
+                        {selectedUser.role} · {selectedUser.email_verified === false ? "Pending OTP" : "Email Verified"}
+                      </strong>
+                    </div>
+                    <div>
+                      <span>Joined Date</span>
+                      <strong>
+                        {selectedUser.created_at
+                          ? new Date(selectedUser.created_at).toLocaleString()
+                          : "-"}
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+
+                {selectedUserDetails?.activity_summary && (
+                  <div className="admin-mini-kpis">
+                    <div>
+                      <span>Diet Plans</span>
+                      <strong>{selectedUserDetails.activity_summary.total_diet_plans}</strong>
+                    </div>
+                    <div>
+                      <span>Prescriptions</span>
+                      <strong>{selectedUserDetails.activity_summary.total_prescriptions}</strong>
+                    </div>
+                    <div>
+                      <span>Food Logs</span>
+                      <strong>{selectedUserDetails.activity_summary.total_intake_logs}</strong>
+                    </div>
+                    <div>
+                      <span>Water Days</span>
+                      <strong>{selectedUserDetails.activity_summary.total_water_days}</strong>
+                    </div>
+                    <div>
+                      <span>Workouts</span>
+                      <strong>{selectedUserDetails.activity_summary.total_workouts}</strong>
+                    </div>
+                    <div>
+                      <span>Latest Weight</span>
+                      <strong>
+                        {selectedUserDetails.activity_summary.latest_weight_kg
+                          ? `${selectedUserDetails.activity_summary.latest_weight_kg} kg`
+                          : "-"}
+                      </strong>
+                    </div>
+                  </div>
+                )}
+
+                <div className="admin-detail-section">
+                  <h3>Health Profile &amp; Nutrition Targets</h3>
+                  {!selectedUserDetails?.health_profile ? (
+                    <p className="muted">This user has not completed their Health Profile yet.</p>
+                  ) : (
+                    <div className="admin-kv-grid">
+                      <div>
+                        <span>Dietary Preference</span>
+                        <strong>{selectedUserDetails.health_profile.dietary_preference || "-"}</strong>
+                      </div>
+                      <div>
+                        <span>Height / Weight / BMI</span>
+                        <strong>
+                          {selectedUserDetails.health_profile.height_cm ?? "-"} cm ·{" "}
+                          {selectedUserDetails.health_profile.weight_kg ?? "-"} kg · BMI{" "}
+                          {selectedUserDetails.health_profile.bmi ?? "-"}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Activity Level</span>
+                        <strong style={{ textTransform: "capitalize" }}>
+                          {selectedUserDetails.health_profile.activity_level || "-"}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Daily Calorie Goal</span>
+                        <strong>
+                          {selectedUserDetails.wellness_settings?.calorie_goal ||
+                            selectedUserDetails.health_profile.calorie_goal ||
+                            "-"}{" "}
+                          kcal
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Target Weight / Water / Steps</span>
+                        <strong>
+                          {selectedUserDetails.wellness_settings?.target_weight_kg
+                            ? `${selectedUserDetails.wellness_settings.target_weight_kg} kg`
+                            : "-"}{" "}
+                          ·{" "}
+                          {selectedUserDetails.wellness_settings?.water_goal_ml
+                            ? `${selectedUserDetails.wellness_settings.water_goal_ml} ml`
+                            : "-"}{" "}
+                          ·{" "}
+                          {selectedUserDetails.wellness_settings?.steps_goal
+                            ? `${selectedUserDetails.wellness_settings.steps_goal} steps`
+                            : "-"}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Health Conditions</span>
+                        <strong>
+                          {selectedUserDetails.health_profile.health_conditions?.length
+                            ? selectedUserDetails.health_profile.health_conditions.join(", ")
+                            : "None reported"}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Food Allergies</span>
+                        <strong>
+                          {selectedUserDetails.health_profile.allergies?.length
+                            ? selectedUserDetails.health_profile.allergies.join(", ")
+                            : "None"}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Avoided Foods</span>
+                        <strong>
+                          {selectedUserDetails.health_profile.avoided_foods?.length
+                            ? selectedUserDetails.health_profile.avoided_foods.join(", ")
+                            : "None"}
+                        </strong>
+                      </div>
+                      {selectedUserDetails.health_profile.health_concerns && (
+                        <div className="full-span">
+                          <span>Health Concerns</span>
+                          <strong>{selectedUserDetails.health_profile.health_concerns}</strong>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="admin-detail-section">
+                  <h3>Diet Plans &amp; Adherence ({selectedUserDetails?.diet_plans?.length || 0})</h3>
+                  {!selectedUserDetails?.diet_plans?.length ? (
+                    <p className="muted">No diet plans generated by this user yet.</p>
+                  ) : (
+                    <div className="table-scroll">
+                      <table className="users-table">
+                        <thead>
+                          <tr>
+                            <th>Duration</th>
+                            <th>Mode</th>
+                            <th>Preference</th>
+                            <th>Adherence</th>
+                            <th>Review</th>
+                            <th>Created</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {selectedUserDetails.diet_plans.map((p) => (
+                            <tr key={p.id}>
+                              <td><strong>{p.duration_days} Days</strong></td>
+                              <td style={{ textTransform: "capitalize" }}>{p.duration_mode}</td>
+                              <td>{p.dietary_preference}</td>
+                              <td>{p.adherence_percent}%</td>
+                              <td>
+                                <span className={`badge ${p.requires_professional_review ? "badge-admin" : "badge-user"}`}>
+                                  {p.requires_professional_review ? "Review Flag" : "Clear"}
+                                </span>
+                              </td>
+                              <td>{p.created_at ? new Date(p.created_at).toLocaleDateString() : "-"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                <div className="saas-two-col">
+                  <div className="admin-detail-section">
+                    <h3>Confirmed Prescriptions ({selectedUserDetails?.prescriptions?.length || 0})</h3>
+                    {!selectedUserDetails?.prescriptions?.length ? (
+                      <p className="muted">No prescriptions uploaded.</p>
+                    ) : (
+                      <ul className="admin-compact-list">
+                        {selectedUserDetails.prescriptions.map((rx) => (
+                          <li key={rx.id}>
+                            <strong>{rx.file_name || "Prescription"}</strong>
+                            <span>
+                              {rx.confirmed ? `Confirmed · Diagnosis: ${rx.diagnosis || "General"}` : "Pending confirmation"}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
+                  <div className="admin-detail-section">
+                    <h3>Recent Food Intake ({selectedUserDetails?.recent_intake?.length || 0})</h3>
+                    {!selectedUserDetails?.recent_intake?.length ? (
+                      <p className="muted">No food intake logged yet.</p>
+                    ) : (
+                      <ul className="admin-compact-list">
+                        {selectedUserDetails.recent_intake.map((item) => (
+                          <li key={item.id}>
+                            <strong>{item.food_name} ({item.quantity_grams}g)</strong>
+                            <span>
+                              {item.intake_date} · {item.meal_type} · {item.calories_consumed} kcal
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -907,7 +1195,8 @@ function AdminDashboard() {
           </div>
         </div>
       )}
-    </main>
+      </main>
+    </MindfulPageShell>
   );
 }
 

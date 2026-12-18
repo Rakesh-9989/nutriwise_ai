@@ -2,13 +2,40 @@ from datetime import datetime, timezone
 import re
 import secrets
 from fastapi import APIRouter, Depends, HTTPException, status
+from app.core.config import settings
 from app.core.dependencies import get_current_user, serialize_user
 from app.core.security import create_access_token, hash_password, verify_password
 from app.database.mongodb import get_database
+from app.repositories.otp_repository import (
+    create_and_store_otp,
+    mask_email,
+    verify_and_consume_otp,
+)
 from app.repositories.user_repository import find_duplicate_user, find_user_by_identifier
-from app.schemas.auth import ForgotPasswordRequest, LoginRequest, RegisterRequest
+from app.schemas.auth import (
+    ForgotPasswordOtpRequest,
+    ForgotPasswordOtpResetRequest,
+    ForgotPasswordRequest,
+    LoginRequest,
+    RegisterRequest,
+    ResendOtpRequest,
+    VerifyOtpRequest,
+)
+from app.services.email_service import (
+    EmailDeliveryConfigError,
+    EmailDeliveryError,
+    send_otp_email,
+)
 
 router = APIRouter()
+
+
+def _otp_required() -> bool:
+    """Require email OTP verification when an OTP delivery channel or key is active."""
+    channel = (settings.OTP_DELIVERY_CHANNEL or "").strip().lower()
+    if channel in {"brevo", "smtp"}:
+        return True
+    return bool(settings.BREVO_API_KEY.strip() or settings.SMTP_PASSWORD.strip())
 
 
 async def _derive_unique_username(db, email: str) -> str:
@@ -25,19 +52,47 @@ async def _derive_unique_username(db, email: str) -> str:
     return f"user_{secrets.token_hex(4)}"
 
 
+async def _dispatch_otp(db, email: str, purpose: str) -> None:
+    """Create an OTP in MongoDB and deliver it via the configured email provider."""
+    normalized_email = email.strip().lower()
+    otp_code = await create_and_store_otp(db, normalized_email, purpose)
+    try:
+        await send_otp_email(normalized_email, otp_code, purpose)
+    except EmailDeliveryConfigError as exc:
+        await db.otp_codes.delete_many({"email": normalized_email, "purpose": purpose})
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except EmailDeliveryError as exc:
+        await db.otp_codes.delete_many({"email": normalized_email, "purpose": purpose})
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        await db.otp_codes.delete_many({"email": normalized_email, "purpose": purpose})
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to send OTP email. Please try again later.",
+        ) from exc
+
+
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 async def register_user(payload: RegisterRequest):
-    """Register a new user in MongoDB after checking duplicates and hashing the password."""
+    """Register a new user in MongoDB and send an email verification OTP when SMTP is active."""
     db = get_database()
-    username = payload.username or await _derive_unique_username(db, payload.email)
-    conflict = await find_duplicate_user(db, payload.email, username)
+    normalized_email = payload.email.strip().lower()
+    username = payload.username or await _derive_unique_username(db, normalized_email)
+    conflict = await find_duplicate_user(db, normalized_email, username)
     if conflict:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=conflict)
 
+    requires_verification = _otp_required()
     now = datetime.now(timezone.utc)
     user_doc = {
         "full_name": payload.full_name,
-        "email": payload.email.strip().lower(),
+        "email": normalized_email,
         "mobile_number": payload.mobile_number,
         "username": username,
         "username_lower": username.lower(),
@@ -45,6 +100,7 @@ async def register_user(payload: RegisterRequest):
         "gender": (payload.gender or "prefer_not_to_say").strip(),
         "password_hash": hash_password(payload.password),
         "role": "user",
+        "is_verified": not requires_verification,
         "created_at": now,
         "updated_at": now,
     }
@@ -71,9 +127,71 @@ async def register_user(payload: RegisterRequest):
             upsert=True,
         )
 
+    if requires_verification:
+        try:
+            await _dispatch_otp(db, normalized_email, "verify_email")
+        except HTTPException:
+            # Clean up pending unverified user if email delivery could not send
+            await db.users.delete_one({"_id": result.inserted_id})
+            if hasattr(db, "health_profiles"):
+                await db.health_profiles.delete_many({"user_id": str(result.inserted_id)})
+            raise
+
+        return {
+            "message": f"OTP sent to {mask_email(normalized_email)}. Enter the 6-digit code to verify your account.",
+            "requires_verification": True,
+            "email": normalized_email,
+            "user": serialize_user(user_doc),
+        }
+
     return {
         "message": "Registration successful. You can now log in.",
+        "requires_verification": False,
+        "email": normalized_email,
         "user": serialize_user(user_doc),
+    }
+
+
+@router.post("/verify-otp")
+async def verify_registration_otp(payload: VerifyOtpRequest):
+    """Verify a user's 6-digit registration OTP and activate their account."""
+    db = get_database()
+    normalized_email = payload.email.strip().lower()
+    user = await db.users.find_one({"email": normalized_email})
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No account found for this email address.",
+        )
+
+    ok, msg = await verify_and_consume_otp(db, normalized_email, "verify_email", payload.otp)
+    if not ok:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
+
+    await db.users.update_one(
+        {"_id": user["_id"]},
+        {"$set": {"is_verified": True, "updated_at": datetime.now(timezone.utc)}},
+    )
+    return {"message": "Email verified successfully! You can now log in."}
+
+
+@router.post("/resend-otp")
+async def resend_verification_otp(payload: ResendOtpRequest):
+    """Resend a fresh 6-digit verification OTP to an unverified user's email."""
+    db = get_database()
+    normalized_email = payload.email.strip().lower()
+    user = await db.users.find_one({"email": normalized_email})
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No account found for this email address.",
+        )
+    if user.get("is_verified") is True:
+        return {"message": "This email is already verified. Please log in."}
+
+    await _dispatch_otp(db, normalized_email, "verify_email")
+    return {
+        "message": f"A new verification OTP has been sent to {mask_email(normalized_email)}."
     }
 
 
@@ -99,6 +217,11 @@ async def login_user(payload: LoginRequest):
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Administrator accounts must sign in using Admin Login.",
         )
+    if user.get("is_verified") is False:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Email not verified. Please verify using the OTP sent to {user.get('email')}.",
+        )
 
     token = create_access_token(
         user_id=str(user["_id"]),
@@ -113,9 +236,56 @@ async def login_user(payload: LoginRequest):
     }
 
 
+@router.post("/forgot-password/request-otp")
+async def request_forgot_password_otp(payload: ForgotPasswordOtpRequest):
+    """Send a 6-digit password-reset OTP to the user's registered email address."""
+    db = get_database()
+    user = await find_user_by_identifier(db, payload.identifier)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No account matched the provided email or username.",
+        )
+
+    email = user["email"]
+    await _dispatch_otp(db, email, "reset_password")
+    return {
+        "message": f"Password reset OTP sent to {mask_email(email)}.",
+        "email": email,
+    }
+
+
+@router.post("/forgot-password/reset")
+async def reset_password_with_otp(payload: ForgotPasswordOtpResetRequest):
+    """Verify the email OTP and update the user's password in MongoDB."""
+    db = get_database()
+    user = await find_user_by_identifier(db, payload.identifier)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No account matched the provided email or username.",
+        )
+
+    ok, msg = await verify_and_consume_otp(db, user["email"], "reset_password", payload.otp)
+    if not ok:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
+
+    await db.users.update_one(
+        {"_id": user["_id"]},
+        {
+            "$set": {
+                "password_hash": hash_password(payload.new_password),
+                "is_verified": True,
+                "updated_at": datetime.now(timezone.utc),
+            }
+        },
+    )
+    return {"message": "Password reset successful. Please log in with your new password."}
+
+
 @router.post("/forgot-password")
 async def forgot_password(payload: ForgotPasswordRequest):
-    """Reset a user's password after verifying email/username and registered mobile number."""
+    """Legacy mobile-verified password reset endpoint."""
     db = get_database()
     user = await find_user_by_identifier(db, payload.identifier)
     if not user:

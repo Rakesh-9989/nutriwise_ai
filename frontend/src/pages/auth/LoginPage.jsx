@@ -1,24 +1,55 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { Eye, EyeOff, KeyRound, Lock, ShieldCheck, User, X } from "lucide-react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import {
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  MailCheck,
+  RefreshCw,
+  ShieldCheck,
+  User,
+  X,
+} from "lucide-react";
+import MindfulPageShell from "../../components/layout/MindfulPageShell";
+import PasswordStrengthChecklist from "../../components/common/PasswordStrengthChecklist";
+import { validateStrongPassword } from "../../utils/passwordValidation";
 import { useAuth } from "../../context/AuthContext";
-import { forgotPassword } from "../../services/authService";
+import {
+  requestForgotPasswordOtp,
+  resendVerificationOtp,
+  resetPasswordWithOtp,
+  verifyRegistrationOtp,
+} from "../../services/authService";
 
 function LoginPage() {
   const { isAuthenticated, user, login } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [loginType, setLoginType] = useState("user");
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [successMessage, setSuccessMessage] = useState("");
   const [error, setError] = useState("");
+  const [needsVerifyEmail, setNeedsVerifyEmail] = useState("");
 
+  // Verify unverified email modal
+  const [showVerifyModal, setShowVerifyModal] = useState(false);
+  const [verifyOtp, setVerifyOtp] = useState("");
+  const [verifyMsg, setVerifyMsg] = useState("");
+  const [verifyErr, setVerifyErr] = useState("");
+  const [verifyLoading, setVerifyLoading] = useState(false);
+
+  // 2-Step Forgot Password via Email OTP modal
   const [showForgotModal, setShowForgotModal] = useState(false);
+  const [resetStep, setResetStep] = useState(1);
   const [resetForm, setResetForm] = useState({
     identifier: "",
-    mobile_number: "",
+    otp: "",
     new_password: "",
     confirm_password: "",
   });
@@ -32,15 +63,31 @@ function LoginPage() {
     }
   }, [isAuthenticated, user, navigate]);
 
+  useEffect(() => {
+    if (location.state?.successMessage || location.state?.email) {
+      if (location.state.successMessage) {
+        setSuccessMessage(location.state.successMessage);
+      }
+      if (location.state.email) {
+        setIdentifier(location.state.email);
+      }
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [location.pathname, location.state, navigate]);
+
   const switchTab = (mode) => {
     setLoginType(mode);
+    setSuccessMessage("");
     setError("");
+    setNeedsVerifyEmail("");
     setPassword("");
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setSuccessMessage("");
     setError("");
+    setNeedsVerifyEmail("");
 
     if (!identifier.trim() || !password) {
       setError("Please enter both your email/username and password.");
@@ -59,13 +106,35 @@ function LoginPage() {
       });
     } catch (err) {
       const detail = err.response?.data?.detail;
-      setError(
+      const msg =
         typeof detail === "string"
           ? detail
-          : "Login failed. Please check your credentials."
-      );
+          : "Login failed. Please check your credentials.";
+      setError(msg);
+      if (msg.toLowerCase().includes("email not verified")) {
+        const match = msg.match(/([^\s]+@[^\s.]+[^\s]*)/);
+        setNeedsVerifyEmail(match ? match[1].replace(/\.$/, "") : identifier.trim());
+      }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleSendResetOtp = async (e) => {
+    e.preventDefault();
+    setResetMessage("");
+    setResetError("");
+    try {
+      setResetLoading(true);
+      const res = await requestForgotPasswordOtp({
+        identifier: resetForm.identifier.trim(),
+      });
+      setResetMessage(res.message);
+      setResetStep(2);
+    } catch (err) {
+      setResetError(err.response?.data?.detail || "Unable to send reset OTP.");
+    } finally {
+      setResetLoading(false);
     }
   };
 
@@ -74,8 +143,9 @@ function LoginPage() {
     setResetMessage("");
     setResetError("");
 
-    if (resetForm.new_password.length < 6) {
-      setResetError("New password must be at least 6 characters.");
+    const passwordError = validateStrongPassword(resetForm.new_password, "New password");
+    if (passwordError) {
+      setResetError(passwordError);
       return;
     }
     if (resetForm.new_password !== resetForm.confirm_password) {
@@ -85,19 +155,32 @@ function LoginPage() {
 
     try {
       setResetLoading(true);
-      const res = await forgotPassword({
-        identifier: resetForm.identifier.trim(),
-        mobile_number: resetForm.mobile_number.trim(),
+      const resetIdentifier = resetForm.identifier.trim();
+      const res = await resetPasswordWithOtp({
+        identifier: resetIdentifier,
+        otp: resetForm.otp.trim(),
         new_password: resetForm.new_password,
         confirm_password: resetForm.confirm_password,
       });
-      setResetMessage(res.message);
+      const resetSuccessMsg =
+        res.message || "Password reset successful. Please log in with your new password.";
       setResetForm({
         identifier: "",
-        mobile_number: "",
+        otp: "",
         new_password: "",
         confirm_password: "",
       });
+      setResetStep(1);
+      setResetMessage("");
+      setResetError("");
+      setShowForgotModal(false);
+      if (resetIdentifier) {
+        setIdentifier(resetIdentifier);
+      }
+      setPassword("");
+      setError("");
+      setSuccessMessage(resetSuccessMsg);
+      navigate("/login", { replace: true });
     } catch (err) {
       const detail = err.response?.data?.detail;
       setResetError(
@@ -110,19 +193,73 @@ function LoginPage() {
     }
   };
 
+  const handleVerifyPendingEmail = async (e) => {
+    e.preventDefault();
+    setVerifyErr("");
+    setVerifyMsg("");
+    try {
+      setVerifyLoading(true);
+      const res = await verifyRegistrationOtp({
+        email: needsVerifyEmail,
+        otp: verifyOtp.trim(),
+      });
+      setVerifyOtp("");
+      setNeedsVerifyEmail("");
+      setError("");
+      setVerifyErr("");
+      setVerifyMsg("");
+      setShowVerifyModal(false);
+      setSuccessMessage(res.message || "Email verified successfully! You can now log in.");
+      navigate("/login", { replace: true });
+    } catch (err) {
+      setVerifyErr(err.response?.data?.detail || "Invalid or expired OTP.");
+    } finally {
+      setVerifyLoading(false);
+    }
+  };
+
+  const handleResendPendingOtp = async () => {
+    setVerifyErr("");
+    setVerifyMsg("");
+    try {
+      setVerifyLoading(true);
+      const res = await resendVerificationOtp({ email: needsVerifyEmail });
+      setVerifyMsg(res.message);
+    } catch (err) {
+      setVerifyErr(err.response?.data?.detail || "Could not resend OTP.");
+    } finally {
+      setVerifyLoading(false);
+    }
+  };
+
   return (
-    <main className="page-shell auth-shell">
-      <section className="auth-card animate-fade-up">
+    <MindfulPageShell>
+      <main className="auth-shell auth-shell--mindful">
+      <section
+        className={`auth-card animate-fade-up ${
+          loginType === "admin" ? "auth-card--admin" : "auth-card--user"
+        }`}
+      >
         <div className="auth-header">
-          <div className="auth-icon">
+          <div className={`auth-icon ${loginType === "admin" ? "auth-icon--admin" : ""}`}>
             {loginType === "admin" ? <ShieldCheck size={24} /> : <Lock size={24} />}
           </div>
           <h1>{loginType === "admin" ? "Admin Login" : "User Login"}</h1>
           <p>
             {loginType === "admin"
               ? "Authorized administrators only. Manage registered users securely."
-              : "Sign in to access your NutriWise profile, food database, and recommendations."}
+              : "Sign in to access your NutriWise profile, diet plans, and AI doubt assistant."}
           </p>
+          <div className="auth-pill-row">
+            <span
+              className={`auth-badge ${
+                loginType === "admin" ? "auth-badge--violet" : "auth-badge--emerald"
+              }`}
+            >
+              {loginType === "admin" ? "Admin Control Center" : "Personalized Diet Hub"}
+            </span>
+            <span className="auth-badge auth-badge--sky">Secure JWT Auth</span>
+          </div>
         </div>
 
         <div className="role-tabs" role="tablist" aria-label="Login role selector">
@@ -140,7 +277,7 @@ function LoginPage() {
             type="button"
             role="tab"
             aria-selected={loginType === "admin"}
-            className={`role-tab ${loginType === "admin" ? "active" : ""}`}
+            className={`role-tab role-tab--admin ${loginType === "admin" ? "active" : ""}`}
             onClick={() => switchTab("admin")}
           >
             <ShieldCheck size={16} />
@@ -148,7 +285,36 @@ function LoginPage() {
           </button>
         </div>
 
-        {error && <div className="alert alert-error">{error}</div>}
+        {successMessage && (
+          <div className="alert alert-success">
+            <CheckCircle2 size={18} />
+            <span>{successMessage}</span>
+          </div>
+        )}
+
+        {error && (
+          <div className="alert alert-error">
+            <div>
+              {error}
+              {needsVerifyEmail && (
+                <div style={{ marginTop: "8px" }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      setVerifyErr("");
+                      setVerifyMsg("");
+                      setShowVerifyModal(true);
+                    }}
+                  >
+                    <MailCheck size={15} />
+                    <span>Verify Email with OTP</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="auth-form">
           <label className="field">
@@ -189,7 +355,13 @@ function LoginPage() {
             </div>
           </label>
 
-          <button type="submit" className="btn btn-primary full-width" disabled={submitting}>
+          <button
+            type="submit"
+            className={`btn full-width ${
+              loginType === "admin" ? "btn-auth-admin" : "btn-auth-user"
+            }`}
+            disabled={submitting}
+          >
             {submitting
               ? "Signing in..."
               : loginType === "admin"
@@ -206,6 +378,7 @@ function LoginPage() {
               onClick={() => {
                 setResetMessage("");
                 setResetError("");
+                setResetStep(1);
                 setShowForgotModal(true);
               }}
             >
@@ -228,11 +401,59 @@ function LoginPage() {
         )}
       </section>
 
+      {showVerifyModal && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="modal-card animate-fade-up">
+            <div className="modal-header">
+              <h2>Verify Email Address</h2>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setShowVerifyModal(false)}
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <p className="modal-subtitle">
+              Enter the 6-digit OTP sent to <strong>{needsVerifyEmail}</strong>.
+            </p>
+            {verifyMsg && <div className="alert alert-success">{verifyMsg}</div>}
+            {verifyErr && <div className="alert alert-error">{verifyErr}</div>}
+
+            <form onSubmit={handleVerifyPendingEmail} className="auth-form">
+              <label className="field">
+                <span>6-Digit OTP</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="Enter OTP"
+                  value={verifyOtp}
+                  onChange={(e) => setVerifyOtp(e.target.value)}
+                  required
+                />
+              </label>
+              <button type="submit" className="btn btn-primary full-width" disabled={verifyLoading}>
+                {verifyLoading ? "Verifying..." : "Verify Email"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary full-width"
+                disabled={verifyLoading}
+                onClick={handleResendPendingOtp}
+              >
+                <RefreshCw size={15} />
+                <span>Resend OTP</span>
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
       {showForgotModal && (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
           <div className="modal-card animate-fade-up">
             <div className="modal-header">
-              <h2>Reset Password</h2>
+              <h2>Reset Password via Email OTP</h2>
               <button
                 type="button"
                 className="icon-btn"
@@ -243,74 +464,107 @@ function LoginPage() {
               </button>
             </div>
             <p className="modal-subtitle">
-              Verify your registered email/username and mobile number to set a new
-              password.
+              {resetStep === 1
+                ? "Enter your registered email or username to receive a 6-digit OTP."
+                : "Enter the OTP sent to your email along with your new password."}
             </p>
 
             {resetMessage && <div className="alert alert-success">{resetMessage}</div>}
             {resetError && <div className="alert alert-error">{resetError}</div>}
 
-            <form onSubmit={handleResetSubmit} className="auth-form">
-              <label className="field">
-                <span>Email or Username</span>
-                <input
-                  type="text"
-                  placeholder="Enter email or username"
-                  value={resetForm.identifier}
-                  onChange={(e) =>
-                    setResetForm({ ...resetForm, identifier: e.target.value })
-                  }
-                  required
-                />
-              </label>
+            {resetStep === 1 ? (
+              <form onSubmit={handleSendResetOtp} className="auth-form">
+                <label className="field">
+                  <span>Email or Username</span>
+                  <input
+                    type="text"
+                    placeholder="Enter your email or username"
+                    value={resetForm.identifier}
+                    onChange={(e) =>
+                      setResetForm({ ...resetForm, identifier: e.target.value })
+                    }
+                    required
+                  />
+                </label>
 
-              <label className="field">
-                <span>Registered Mobile Number</span>
-                <input
-                  type="tel"
-                  placeholder="Enter your registered mobile number"
-                  value={resetForm.mobile_number}
-                  onChange={(e) =>
-                    setResetForm({ ...resetForm, mobile_number: e.target.value })
-                  }
-                  required
-                />
-              </label>
+                <button
+                  type="submit"
+                  className="btn btn-primary full-width"
+                  disabled={resetLoading}
+                >
+                  {resetLoading ? "Sending OTP..." : "Send OTP to Email"}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleResetSubmit} className="auth-form">
+                <label className="field">
+                  <span>6-Digit Email OTP</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="Enter 6-digit OTP"
+                    value={resetForm.otp}
+                    onChange={(e) =>
+                      setResetForm({ ...resetForm, otp: e.target.value })
+                    }
+                    required
+                  />
+                </label>
 
-              <label className="field">
-                <span>New Password</span>
-                <input
-                  type="password"
-                  placeholder="Minimum 6 characters"
-                  value={resetForm.new_password}
-                  onChange={(e) =>
-                    setResetForm({ ...resetForm, new_password: e.target.value })
-                  }
-                  required
-                />
-              </label>
+                <label className="field">
+                  <span>New Password</span>
+                  <input
+                    type="password"
+                    placeholder="Min 8 chars: A-Z, a-z, 0-9 & symbol"
+                    value={resetForm.new_password}
+                    onChange={(e) =>
+                      setResetForm({ ...resetForm, new_password: e.target.value })
+                    }
+                    required
+                  />
+                </label>
 
-              <label className="field">
-                <span>Confirm New Password</span>
-                <input
-                  type="password"
-                  placeholder="Re-enter new password"
-                  value={resetForm.confirm_password}
-                  onChange={(e) =>
-                    setResetForm({ ...resetForm, confirm_password: e.target.value })
-                  }
-                  required
-                />
-              </label>
+                <label className="field">
+                  <span>Confirm New Password</span>
+                  <input
+                    type="password"
+                    placeholder="Re-enter new password"
+                    value={resetForm.confirm_password}
+                    onChange={(e) =>
+                      setResetForm({
+                        ...resetForm,
+                        confirm_password: e.target.value,
+                      })
+                    }
+                    required
+                  />
+                </label>
 
-              <button type="submit" className="btn btn-primary full-width" disabled={resetLoading}>
-                {resetLoading ? "Updating..." : "Reset Password"}
-              </button>
-            </form>
+                <PasswordStrengthChecklist password={resetForm.new_password} />
+
+                <button
+                  type="submit"
+                  className="btn btn-primary full-width"
+                  disabled={resetLoading}
+                >
+                  {resetLoading ? "Resetting..." : "Verify OTP & Reset Password"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary full-width"
+                  disabled={resetLoading}
+                  onClick={handleSendResetOtp}
+                >
+                  <RefreshCw size={15} />
+                  <span>Resend OTP</span>
+                </button>
+              </form>
+            )}
           </div>
         </div>
       )}
-    </main>
+      </main>
+    </MindfulPageShell>
   );
 }
 

@@ -45,6 +45,9 @@ class _FakeFoodsCollection:
         self._items.append(stored)
         return _FakeInsertResult(new_id)
 
+    async def count_documents(self, query):
+        return len(self._items)
+
 
 class _FakeProfilesCollection:
     def __init__(self, profiles):

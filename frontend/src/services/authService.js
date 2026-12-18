@@ -15,6 +15,26 @@ export const forgotPassword = async (payload) => {
   return response.data;
 };
 
+export const verifyRegistrationOtp = async (payload) => {
+  const response = await api.post("/auth/verify-otp", payload);
+  return response.data;
+};
+
+export const resendVerificationOtp = async (payload) => {
+  const response = await api.post("/auth/resend-otp", payload);
+  return response.data;
+};
+
+export const requestForgotPasswordOtp = async (payload) => {
+  const response = await api.post("/auth/forgot-password/request-otp", payload);
+  return response.data;
+};
+
+export const resetPasswordWithOtp = async (payload) => {
+  const response = await api.post("/auth/forgot-password/reset", payload);
+  return response.data;
+};
+
 export const fetchCurrentUser = async () => {
   const response = await api.get("/auth/me");
   return response.data;
@@ -77,5 +97,20 @@ export const deleteAdminFood = async (foodId) => {
 
 export const updateAdminSiteContent = async (payload) => {
   const response = await api.put("/admin/content", payload);
+  return response.data;
+};
+
+export const adminSendUserDailyAlertEmail = async (userId) => {
+  const response = await api.post(`/admin/users/${userId}/send-daily-alert-email`);
+  return response.data;
+};
+
+export const adminSendUserLatestDietPlanEmail = async (userId) => {
+  const response = await api.post(`/admin/users/${userId}/send-diet-plan-email`);
+  return response.data;
+};
+
+export const adminSendDietPlanEmail = async (planId) => {
+  const response = await api.post(`/admin/diet-plans/${planId}/send-email`);
   return response.data;
 };
