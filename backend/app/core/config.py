@@ -9,6 +9,8 @@ class Settings(BaseSettings):
     MONGODB_URI: str = "mongodb://localhost:27017/"
     DATABASE_NAME: str = "nutriwise"
     FRONTEND_URL: str = "http://localhost:5173"
+    SERVE_FRONTEND: bool = False
+    FRONTEND_DIST_DIR: str = ""
     JWT_SECRET: str = "replace_with_a_random_secret"
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30

@@ -78,6 +78,40 @@ def test_health_and_home():
     asyncio.run(run())
 
 
+def test_single_server_spa_serving(monkeypatch, tmp_path):
+    from app.core.config import settings
+
+    dist_dir = tmp_path / "dist"
+    assets_dir = dist_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>NutriWise SPA</body></html>", encoding="utf-8")
+    (assets_dir / "app.js").write_text("console.log('nutriwise');", encoding="utf-8")
+
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "SERVE_FRONTEND", True)
+    monkeypatch.setattr(settings, "FRONTEND_DIST_DIR", str(dist_dir))
+
+    async def run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            root_res = await client.get("/")
+            assert root_res.status_code == 200
+            assert "NutriWise SPA" in root_res.text
+
+            route_res = await client.get("/dashboard")
+            assert route_res.status_code == 200
+            assert "NutriWise SPA" in route_res.text
+
+            asset_res = await client.get("/assets/app.js")
+            assert asset_res.status_code == 200
+            assert "console.log('nutriwise')" in asset_res.text
+
+            api_miss = await client.get("/api/v1/does-not-exist")
+            assert api_miss.status_code == 404
+
+    asyncio.run(run())
+
+
 def test_search_foods_with_mock_db(monkeypatch):
     sample = [
         {

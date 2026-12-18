@@ -1,0 +1,44 @@
+services:
+  - type: web
+    name: nutriwise-ai
+    runtime: python
+    plan: free
+    buildCommand: >-
+      npm --prefix frontend install --no-audit --no-fund &&
+      npm --prefix frontend run build &&
+      pip install --no-cache-dir -r backend/requirements.txt &&
+      pip uninstall -y opencv-python &&
+      pip install --no-cache-dir opencv-python-headless
+    startCommand: uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.5
+      - key: NODE_VERSION
+        value: 22.14.0
+      - key: APP_ENV
+        value: production
+      - key: SERVE_FRONTEND
+        value: "true"
+      - key: DATABASE_NAME
+        value: nutriwise
+      - key: OTP_DELIVERY_CHANNEL
+        value: brevo
+      - key: BREVO_SENDER_NAME
+        value: NutriWise
+      - key: BREVO_API_URL
+        value: https://api.brevo.com/v3/smtp/email
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "30"
+      - key: OTP_EXPIRE_MINUTES
+        value: "10"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MONGODB_URI
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false

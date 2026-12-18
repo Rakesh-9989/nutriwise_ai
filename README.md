@@ -38,3 +38,13 @@ Copy-Item .env.example .env
 npm run dev
 ```
 App URL: `http://localhost:5173`
+
+## Single-Server Cloud Deployment (Render All-in-One)
+
+This repository includes [`render.yaml`](render.yaml) to deploy both the built React frontend (`frontend/dist`) and the FastAPI backend as a single Web Service on **Render**:
+
+1. Push the latest commit to GitHub (`main`).
+2. In Render, click **New + -> Blueprint** and select this GitHub repository (`render.yaml` is detected automatically).
+3. Enter the required secret environment variables when prompted (`MONGODB_URI`, `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, and optional `OPENAI_API_KEY`).
+4. Wait for the build and health check (`/health`) to succeed — NutriWise opens on one live `https://*.onrender.com` URL.
+
